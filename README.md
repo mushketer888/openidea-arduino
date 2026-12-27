@@ -20,16 +20,17 @@ Arduino sketch development support for [OpenIDEA](https://github.com/l0ng-ai/ope
 
 ## 🛠️ Setup
 
-1. Install [Arduino CLI](https://arduino.github.io/arduino-cli/latest/installation/)
-   and put it on `PATH`. Arduino IDE 2 bundles it but does not add it to `PATH`.
-2. Install the core for your board, for example:
+1. Install [Arduino CLI](https://arduino.github.io/arduino-cli/latest/installation/).
+   Arduino IDE 2 already bundles it.
+2. Install the core for your board, for example (use the full path to
+   `arduino-cli` if it is not on `PATH`):
 
    ```sh
    arduino-cli core install arduino:avr
    ```
 
-3. If OpenIDEA still cannot find `arduino-cli`, use **Reset executable** or
-   **Choose executable…** for `process:arduino-cli` in Settings › Plugins.
+3. OpenIDEA finds `arduino-cli` on `PATH` by itself. Otherwise point it to the
+   file: Settings › Plugins, **Choose executable…** for `process:arduino-cli`.
 
 ## ⌨️ Commands
 
