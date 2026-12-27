@@ -2,7 +2,9 @@
 //! with interactive board and serial port pickers via Arduino CLI.
 
 use openidea_plugin::host::{self, storage};
-use openidea_plugin::{Error, Invocation, NotificationLevel, PickItem, Plugin, register_plugin};
+use openidea_plugin::{
+    Context, Error, Invocation, NotificationLevel, PickItem, Plugin, StatusItem, register_plugin,
+};
 use serde::Deserialize;
 
 #[derive(Default)]
@@ -77,7 +79,56 @@ fn sanitize_port(port: &str) -> String {
     }
 }
 
+/// Ports reported by `arduino-cli board list`, or `None` when they cannot be listed.
+fn detected_ports() -> Option<Vec<DetectedPortDetails>> {
+    let args = ["board", "list", "--format", "json"].map(String::from);
+    let output = match host::run_process("arduino-cli", &args, None) {
+        Ok(output) => output,
+        Err(e) => {
+            host::notify(
+                NotificationLevel::Warning,
+                "Cannot detect serial ports",
+                &e.to_string(),
+            );
+            return None;
+        }
+    };
+    if output.status != Some(0) {
+        return None;
+    }
+    let entries = match serde_json::from_str(&output.stdout).ok()? {
+        BoardListJson::Wrapped(w) => w.detected_ports,
+        BoardListJson::Legacy(l) => l,
+    };
+    Some(
+        entries
+            .into_iter()
+            .map(DetectedPortEntry::into_details)
+            .filter(|p| !p.address.trim().is_empty())
+            .collect(),
+    )
+}
+
+/// The deepest directory above `file` that holds an `.ino` sketch.
+fn enclosing_sketch_dir(file: &str, sketches: &[String]) -> Option<String> {
+    let file = file.replace('\\', "/");
+    sketches
+        .iter()
+        .map(|s| s.replace('\\', "/"))
+        .filter_map(|s| s.rsplit_once('/').map(|(dir, _)| dir.to_owned()))
+        .filter(|dir| {
+            file.strip_prefix(dir.as_str())
+                .is_some_and(|rest| rest.starts_with('/'))
+        })
+        .max_by_key(String::len)
+}
+
 impl Plugin for ArduinoPlugin {
+    fn activate(&mut self, _ctx: &Context) -> Result<(), Error> {
+        self.refresh_status();
+        Ok(())
+    }
+
     fn run_command(
         &mut self,
         id: &str,
@@ -85,6 +136,7 @@ impl Plugin for ArduinoPlugin {
         _arg: Option<&str>,
     ) -> Result<Option<String>, Error> {
         match id {
+            "menu" => self.menu(ctx),
             "select-board" => self.select_board(),
             "select-port" => self.select_port(),
             "build" => self.build_sketch(ctx),
@@ -109,6 +161,46 @@ impl ArduinoPlugin {
             .flatten()
             .map(|s| sanitize_port(&s))
             .filter(|s| !s.is_empty())
+    }
+
+    /// Picker behind the Tools entry on hosts that cannot show it as a submenu.
+    fn menu(&mut self, ctx: &Invocation) -> Result<Option<String>, Error> {
+        let items = [
+            ("build", "Build Sketch"),
+            ("upload", "Upload Sketch..."),
+            ("serial-monitor", "Serial Monitor..."),
+            ("select-board", "Select Board"),
+            ("select-port", "Select Port"),
+        ]
+        .map(|(id, label)| PickItem::new(id, label));
+        match host::pick("Arduino", &items)? {
+            Some(chosen) if chosen != "menu" => self.run_command(&chosen, ctx, None),
+            _ => Ok(None),
+        }
+    }
+
+    /// Shows the selected board and port in the status bar; a click changes them.
+    fn refresh_status(&self) {
+        let board = storage::get("board_name")
+            .ok()
+            .flatten()
+            .or_else(|| self.current_board());
+        host::set_status_item(
+            "board",
+            &StatusItem {
+                text: board.unwrap_or_else(|| "No board".into()),
+                tooltip: Some("Arduino board (click to change)".into()),
+                command: Some("select-board".into()),
+            },
+        );
+        host::set_status_item(
+            "port",
+            &StatusItem {
+                text: self.current_port().unwrap_or_else(|| "No port".into()),
+                tooltip: Some("Arduino serial port (click to change)".into()),
+                command: Some("select-port".into()),
+            },
+        );
     }
 
     fn select_board(&self) -> Result<Option<String>, Error> {
@@ -157,6 +249,8 @@ impl ArduinoPlugin {
             .iter()
             .find(|i| i.key == chosen)
             .map_or(chosen.as_str(), |i| i.label.as_str());
+        storage::set("board_name", name)?;
+        self.refresh_status();
         host::notify(
             NotificationLevel::Info,
             "Arduino Board Selected",
@@ -167,48 +261,13 @@ impl ArduinoPlugin {
 
     fn select_port(&self) -> Result<Option<String>, Error> {
         let mut items = Vec::new();
-
-        let listed = host::run_process(
-            "arduino-cli",
-            &[
-                "board".into(),
-                "list".into(),
-                "--format".into(),
-                "json".into(),
-            ],
-            None,
-        );
-        if let Err(e) = &listed {
-            host::notify(
-                NotificationLevel::Warning,
-                "Cannot detect serial ports",
-                &e.to_string(),
-            );
-        }
-        if let Ok(output) = listed
-            && output.status == Some(0)
-        {
-            let parsed: Result<BoardListJson, _> = serde_json::from_str(&output.stdout);
-            let port_list: Vec<DetectedPortDetails> = match parsed {
-                Ok(BoardListJson::Wrapped(w)) => w
-                    .detected_ports
-                    .into_iter()
-                    .map(|e| e.into_details())
-                    .collect(),
-                Ok(BoardListJson::Legacy(l)) => l.into_iter().map(|e| e.into_details()).collect(),
-                Err(_) => Vec::new(),
-            };
-            for p in port_list {
-                if p.address.trim().is_empty() {
-                    continue;
-                }
-                let board_name = p
-                    .boards
-                    .first()
-                    .map_or("Serial Device", |b| b.name.as_str());
-                let label = format!("{} ({board_name})", p.address);
-                items.push(PickItem::new(&p.address, &label).description(&p.protocol));
-            }
+        for p in detected_ports().unwrap_or_default() {
+            let board_name = p
+                .boards
+                .first()
+                .map_or("Serial Device", |b| b.name.as_str());
+            let label = format!("{} ({board_name})", p.address);
+            items.push(PickItem::new(&p.address, &label).description(&p.protocol));
         }
 
         // Add manual entry option
@@ -236,6 +295,7 @@ impl ArduinoPlugin {
 
         if !final_port.is_empty() {
             storage::set("port", &final_port)?;
+            self.refresh_status();
             host::notify(
                 NotificationLevel::Info,
                 "Arduino Port Selected",
@@ -257,6 +317,13 @@ impl ArduinoPlugin {
         if let Some(project) = ctx.project()
             && let Ok(root) = project.root()
         {
+            // A header or source file belongs to the sketch around it, not the root.
+            if let Some(editor) = ctx.editor()
+                && let Ok(sketches) = project.find_files("**/*.ino", 500)
+                && let Some(dir) = enclosing_sketch_dir(&editor.path(), &sketches)
+            {
+                return Ok(dir);
+            }
             return Ok(root);
         }
         if let Some(editor) = ctx.editor() {
@@ -293,12 +360,9 @@ impl ArduinoPlugin {
             },
         };
 
-        let port = match self.current_port() {
-            Some(p) => sanitize_port(&p),
-            None => match self.select_port()? {
-                Some(p) => sanitize_port(&p),
-                None => return Ok(None),
-            },
+        let port = match self.upload_port()? {
+            Some(p) => p,
+            None => return Ok(None),
         };
 
         let sketch = self.active_sketch_path(ctx)?;
@@ -315,6 +379,24 @@ impl ArduinoPlugin {
 
         host::open_terminal("Arduino Upload", "arduino-cli", &args)?;
         Ok(Some(format!("Upload started to {port} ({board})")))
+    }
+
+    /// The saved port, or a new pick when the saved one is no longer connected.
+    fn upload_port(&self) -> Result<Option<String>, Error> {
+        let Some(port) = self.current_port() else {
+            return self.select_port();
+        };
+        if let Some(ports) = detected_ports()
+            && !ports.iter().any(|p| sanitize_port(&p.address) == port)
+        {
+            host::notify(
+                NotificationLevel::Warning,
+                "Serial port not found",
+                &format!("{port} is not connected. Select the port again."),
+            );
+            return self.select_port();
+        }
+        Ok(Some(port))
     }
 
     fn serial_monitor(&mut self, _ctx: &Invocation) -> Result<Option<String>, Error> {
@@ -334,6 +416,12 @@ impl ArduinoPlugin {
             ("19200", "19200 baud"),
             ("4800", "4800 baud"),
         ];
+        let mut bauds = bauds.to_vec();
+        if let Some(last) = storage::get("baud")?
+            && let Some(i) = bauds.iter().position(|(b, _)| *b == last)
+        {
+            bauds[..=i].rotate_right(1);
+        }
         let items: Vec<_> = bauds
             .iter()
             .map(|(b, desc)| PickItem::new(b, desc))
@@ -342,6 +430,7 @@ impl ArduinoPlugin {
         let Some(baud) = host::pick(&format!("Select Baud Rate for {port}"), &items)? else {
             return Ok(None);
         };
+        storage::set("baud", &baud)?;
 
         let mut args = vec!["monitor".into(), "-p".into(), port.clone()];
         if let Some(board) = self.current_board() {
@@ -366,6 +455,16 @@ register_plugin!(ArduinoPlugin);
 mod tests {
     use super::*;
     use openidea_plugin::mock::MockHost;
+
+    fn connect_port(host: &MockHost, address: &'static str) {
+        host.on_process("arduino-cli", move |_, _| {
+            Ok(openidea_plugin::ProcessOutput {
+                status: Some(0),
+                stdout: format!(r#"{{"detected_ports":[{{"port":{{"address":"{address}"}}}}]}}"#),
+                stderr: String::new(),
+            })
+        });
+    }
 
     #[test]
     fn commands_fail_when_missing_capabilities() {
@@ -452,6 +551,7 @@ mod tests {
         host.open_editor("/tmp/Blink/Blink.ino", "arduino", "void setup() {}", &[]);
         storage::set("board", "arduino:avr:uno").unwrap();
         storage::set("port", "com14").unwrap();
+        connect_port(&host, "COM14");
 
         let mut plugin = ArduinoPlugin;
         let inv = host.invocation();
@@ -560,5 +660,87 @@ mod tests {
         let res = plugin.run_command("serial-monitor", &inv, None).unwrap();
         assert_eq!(res, None);
         assert!(host.terminals().is_empty());
+    }
+
+    #[test]
+    fn build_picks_the_sketch_around_the_open_file() {
+        let host = MockHost::install().with_capabilities(&[
+            "project.read",
+            "storage",
+            "process:arduino-cli",
+        ]);
+        host.set_project_root(Some("/tmp/repo"));
+        host.add_file("/tmp/repo/Blink/Blink.ino", "");
+        host.add_file("/tmp/repo/Fade/Fade.ino", "");
+        host.open_editor("/tmp/repo/Fade/src/pins.h", "c", "#pragma once", &[]);
+        storage::set("board", "arduino:avr:uno").unwrap();
+
+        let mut plugin = ArduinoPlugin;
+        let inv = host.invocation();
+        plugin.run_command("build", &inv, None).unwrap();
+
+        assert_eq!(host.terminals()[0].args[3], "/tmp/repo/Fade");
+    }
+
+    #[test]
+    fn enclosing_sketch_dir_handles_windows_paths_and_prefixes() {
+        let sketches = ["C:\\p\\Fade\\Fade.ino".to_owned()];
+        assert_eq!(
+            enclosing_sketch_dir("C:\\p\\Fade\\a.h", &sketches),
+            Some("C:/p/Fade".into())
+        );
+        assert_eq!(enclosing_sketch_dir("C:\\p\\Fader\\a.h", &sketches), None);
+    }
+
+    #[test]
+    fn upload_asks_again_when_the_saved_port_is_gone() {
+        let host = MockHost::install().with_capabilities(&[
+            "project.read",
+            "storage",
+            "process:arduino-cli",
+        ]);
+        host.set_project_root(Some("/tmp/Blink"));
+        storage::set("board", "arduino:avr:uno").unwrap();
+        storage::set("port", "COM3").unwrap();
+        connect_port(&host, "COM7");
+        host.answer_next_prompt(Some(&["COM7"]));
+
+        let mut plugin = ArduinoPlugin;
+        let inv = host.invocation();
+        plugin.run_command("upload", &inv, None).unwrap();
+
+        assert_eq!(host.terminals()[0].args[3], "COM7");
+        assert_eq!(host.status_items()["port"].text, "COM7");
+    }
+
+    #[test]
+    fn serial_monitor_remembers_the_baud_rate() {
+        let host = MockHost::install().with_capabilities(&["storage", "process:arduino-cli"]);
+        storage::set("port", "COM14").unwrap();
+        host.answer_next_prompt(Some(&["115200"]));
+
+        let mut plugin = ArduinoPlugin;
+        let inv = host.invocation();
+        plugin.run_command("serial-monitor", &inv, None).unwrap();
+
+        assert_eq!(storage::get("baud").unwrap(), Some("115200".into()));
+    }
+
+    #[test]
+    fn menu_runs_the_chosen_command() {
+        let host = MockHost::install().with_capabilities(&[
+            "project.read",
+            "storage",
+            "process:arduino-cli",
+        ]);
+        host.set_project_root(Some("/tmp/Blink"));
+        storage::set("board", "arduino:avr:uno").unwrap();
+        host.answer_next_prompt(Some(&["build"]));
+
+        let mut plugin = ArduinoPlugin;
+        let inv = host.invocation();
+        plugin.run_command("menu", &inv, None).unwrap();
+
+        assert_eq!(host.terminals()[0].args[0], "compile");
     }
 }

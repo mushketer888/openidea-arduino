@@ -106,7 +106,7 @@ dependencies = [
 
 [[package]]
 name = "openidea-plugin-arduino"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "openidea-plugin",
  "serde",

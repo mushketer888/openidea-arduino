@@ -1,10 +1,10 @@
 id = "mushketer888.arduino"
 name = "Arduino"
-version = "0.1.5"
+version = "0.1.6"
 description = "Build, upload and monitor Arduino sketches via Arduino CLI, with board and port selection."
 authors = ["mushketer888 <mushketer888@gmail.com>"]
 license = "Apache-2.0"
-change-notes = "0.1.5 — Commands in the Tools menu; Upload compiles first; full installed board list; detected board names in the port picker. Requires OpenIDEA plugin API 1.2+."
+change-notes = "0.1.6 — Commands grouped under Tools > Arduino; board and port in the status bar; build the sketch around the open file; Upload asks again when the saved port is gone; Serial Monitor remembers the baud rate. Requires OpenIDEA plugin API 1.2+."
 categories = ["tools"]
 engines.openidea = "^1.2"
 icon = "icon.svg"
@@ -21,45 +21,39 @@ required = [
 
 [[contributes.commands]]
 id = "build"
-title = "Arduino: Build Sketch"
+title = "Build Sketch"
 category = "Arduino"
 
 [[contributes.commands]]
 id = "upload"
-title = "Arduino: Upload Sketch..."
+title = "Upload Sketch..."
 category = "Arduino"
 
 [[contributes.commands]]
 id = "serial-monitor"
-title = "Arduino: Serial Monitor..."
+title = "Serial Monitor..."
 category = "Arduino"
 
 [[contributes.commands]]
 id = "select-board"
-title = "Arduino: Select Board"
+title = "Select Board"
 category = "Arduino"
 
 [[contributes.commands]]
 id = "select-port"
-title = "Arduino: Select Port"
+title = "Select Port"
+category = "Arduino"
+
+# Parent of the Tools submenu; hosts without submenus run it and get a picker.
+[[contributes.commands]]
+id = "menu"
+title = "Arduino"
 category = "Arduino"
 
 [[contributes.menus]]
 menu = "tools"
-command = "build"
+command = "menu"
 
-[[contributes.menus]]
-menu = "tools"
-command = "upload"
-
-[[contributes.menus]]
-menu = "tools"
-command = "serial-monitor"
-
-[[contributes.menus]]
-menu = "tools"
-command = "select-board"
-
-[[contributes.menus]]
-menu = "tools"
-command = "select-port"
+[[contributes.toolsSubmenus]]
+command = "menu"
+commands = ["build", "upload", "serial-monitor", "select-board", "select-port"]
