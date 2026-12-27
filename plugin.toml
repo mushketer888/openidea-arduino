@@ -1,10 +1,10 @@
 id = "mushketer888.arduino"
 name = "Arduino"
-version = "0.1.4"
+version = "0.1.5"
 description = "Build, upload and monitor Arduino sketches via Arduino CLI, with board and port selection."
 authors = ["mushketer888 <mushketer888@gmail.com>"]
 license = "Apache-2.0"
-change-notes = "0.1.4 — New plugin icon (fixed letterform). Requires OpenIDEA plugin API 1.2+."
+change-notes = "0.1.5 — Commands in the Tools menu; Upload compiles first; full installed board list; detected board names in the port picker. Requires OpenIDEA plugin API 1.2+."
 categories = ["tools"]
 engines.openidea = "^1.2"
 icon = "icon.svg"
@@ -43,3 +43,23 @@ category = "Arduino"
 id = "select-port"
 title = "Arduino: Select Port"
 category = "Arduino"
+
+[[contributes.menus]]
+menu = "tools"
+command = "build"
+
+[[contributes.menus]]
+menu = "tools"
+command = "upload"
+
+[[contributes.menus]]
+menu = "tools"
+command = "serial-monitor"
+
+[[contributes.menus]]
+menu = "tools"
+command = "select-board"
+
+[[contributes.menus]]
+menu = "tools"
+command = "select-port"

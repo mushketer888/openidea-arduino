@@ -9,9 +9,12 @@ Arduino integration for [OpenIDEA](https://github.com/l0ng-ai/openidea):
 ## Requirements
 
 - [OpenIDEA](https://github.com/l0ng-ai/openidea)
-- [Arduino CLI](https://arduino.github.io/arduino-cli/) or [Arduino IDE 2](https://www.arduino.cc/en/software)
+- [Arduino CLI](https://arduino.github.io/arduino-cli/) on `PATH` (Arduino IDE 2 bundles it but does not add it to `PATH`)
+- After installing it, use **Reset executable** for `process:arduino-cli` in Settings › Plugins
 
 ## Commands
+
+Available in the **Tools** menu and in Find Action.
 
 - `Arduino: Select Board` (`mushketer888.arduino.select-board`)
 - `Arduino: Select Port` (`mushketer888.arduino.select-port`)
@@ -27,7 +30,7 @@ This plugin declares the minimum capabilities required to drive `arduino-cli` fr
   - `arduino-cli board listall --format json` — lists installed boards in **Arduino: Select Board**.
   - `arduino-cli board list --format json` — detects connected serial ports and attached boards in **Arduino: Select Port**.
   - `arduino-cli compile --fqbn <board> <sketch>` — compiles the active `.ino` sketch (or project root) in an integrated terminal tab (**Arduino: Build Sketch**).
-  - `arduino-cli upload -p <port> --fqbn <board> <sketch>` — uploads the compiled sketch to the selected board and port (**Arduino: Upload Sketch...**).
+  - `arduino-cli compile --upload -p <port> --fqbn <board> <sketch>` — compiles and uploads the sketch to the selected board and port (**Arduino: Upload Sketch...**).
   - `arduino-cli monitor -p <port> [-b <board>] -c baudrate=<baud>` — opens an interactive serial monitor terminal session (**Arduino: Serial Monitor...**).
 - **`project.read`** (required): Reads the active project root path as a fallback sketch directory when no `.ino` editor is focused.
 - **`storage`** (required): Persists the selected board FQBN (`board`) and serial port (`port`) in plugin storage.

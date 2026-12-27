@@ -18,8 +18,6 @@ struct DetectedPortDetails {
     #[serde(default)]
     address: String,
     #[serde(default)]
-    label: String,
-    #[serde(default)]
     protocol: String,
     #[serde(default)]
     boards: Vec<DetectedPortBoard>,
@@ -32,21 +30,24 @@ struct DetectedPortEntry {
     #[serde(default)]
     address: String,
     #[serde(default)]
-    label: String,
-    #[serde(default)]
     protocol: String,
     #[serde(default)]
     boards: Vec<DetectedPortBoard>,
+    /// arduino-cli 1.x reports detected boards next to `port`, not inside it.
+    #[serde(default)]
+    matching_boards: Vec<DetectedPortBoard>,
 }
 
 impl DetectedPortEntry {
     fn into_details(self) -> DetectedPortDetails {
-        if let Some(port) = self.port {
+        if let Some(mut port) = self.port {
+            if port.boards.is_empty() {
+                port.boards = self.matching_boards;
+            }
             port
         } else {
             DetectedPortDetails {
                 address: self.address,
-                label: self.label,
                 protocol: self.protocol,
                 boards: self.boards,
             }
@@ -111,10 +112,7 @@ impl ArduinoPlugin {
     }
 
     fn select_board(&self) -> Result<Option<String>, Error> {
-        let mut items = Vec::new();
-
-        // 1. Try querying arduino-cli board listall --format json
-        if let Ok(output) = host::run_process(
+        let output = host::run_process(
             "arduino-cli",
             &[
                 "board".into(),
@@ -123,35 +121,31 @@ impl ArduinoPlugin {
                 "json".into(),
             ],
             None,
-        ) && output.status == Some(0)
-            && let Ok(val) = serde_json::from_str::<serde_json::Value>(&output.stdout)
-            && let Some(boards) = val.get("boards").and_then(|b| b.as_array())
-        {
-            for b in boards {
-                if let (Some(name), Some(fqbn)) = (
-                    b.get("name").and_then(|n| n.as_str()),
-                    b.get("fqbn").and_then(|f| f.as_str()),
-                ) {
-                    items.push(PickItem::new(fqbn, name).description(fqbn));
-                }
-            }
+        )?;
+        if output.status != Some(0) {
+            return Err(Error::Failed(format!(
+                "arduino-cli board listall failed: {}",
+                output.stderr.trim()
+            )));
         }
-
-        // 2. Fall back to standard popular boards if listall returned nothing
+        let val: serde_json::Value = serde_json::from_str(&output.stdout)
+            .map_err(|e| Error::Failed(format!("arduino-cli board listall: {e}")))?;
+        let items: Vec<PickItem> = val
+            .get("boards")
+            .and_then(|b| b.as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|b| {
+                let name = b.get("name")?.as_str()?;
+                let fqbn = b.get("fqbn")?.as_str()?;
+                Some(PickItem::new(fqbn, name).description(fqbn))
+            })
+            .collect();
         if items.is_empty() {
-            let defaults = [
-                ("arduino:avr:uno", "Arduino Uno"),
-                ("arduino:avr:nano", "Arduino Nano"),
-                ("arduino:avr:mega", "Arduino Mega or Mega 2560"),
-                ("arduino:avr:leonardo", "Arduino Leonardo"),
-                ("arduino:samd:mkr1000", "Arduino MKR1000"),
-                ("esp8266:esp8266:generic", "Generic ESP8266 Module"),
-                ("esp32:esp32:esp32", "ESP32 Dev Module"),
-                ("rp2040:rp2040:rpipico", "Raspberry Pi Pico"),
-            ];
-            for (fqbn, label) in defaults {
-                items.push(PickItem::new(fqbn, label).description(fqbn));
-            }
+            return Err(Error::Failed(
+                "No boards installed. Install a core first, e.g. arduino-cli core install arduino:avr"
+                    .into(),
+            ));
         }
 
         let Some(chosen) = host::pick("Select Arduino Board", &items)? else {
@@ -174,7 +168,7 @@ impl ArduinoPlugin {
     fn select_port(&self) -> Result<Option<String>, Error> {
         let mut items = Vec::new();
 
-        if let Ok(output) = host::run_process(
+        let listed = host::run_process(
             "arduino-cli",
             &[
                 "board".into(),
@@ -183,7 +177,16 @@ impl ArduinoPlugin {
                 "json".into(),
             ],
             None,
-        ) && output.status == Some(0)
+        );
+        if let Err(e) = &listed {
+            host::notify(
+                NotificationLevel::Warning,
+                "Cannot detect serial ports",
+                &e.to_string(),
+            );
+        }
+        if let Ok(output) = listed
+            && output.status == Some(0)
         {
             let parsed: Result<BoardListJson, _> = serde_json::from_str(&output.stdout);
             let port_list: Vec<DetectedPortDetails> = match parsed {
@@ -202,13 +205,8 @@ impl ArduinoPlugin {
                 let board_name = p
                     .boards
                     .first()
-                    .map(|b| b.name.as_str())
-                    .unwrap_or("Serial Device");
-                let label = if p.label.is_empty() {
-                    format!("{} ({board_name})", p.address)
-                } else {
-                    format!("{} ({})", p.label, p.address)
-                };
+                    .map_or("Serial Device", |b| b.name.as_str());
+                let label = format!("{} ({board_name})", p.address);
                 items.push(PickItem::new(&p.address, &label).description(&p.protocol));
             }
         }
@@ -304,8 +302,10 @@ impl ArduinoPlugin {
         };
 
         let sketch = self.active_sketch_path(ctx)?;
+        // Plain `upload` does not compile and would flash a stale build.
         let args = vec![
-            "upload".into(),
+            "compile".into(),
+            "--upload".into(),
             "-p".into(),
             port.clone(),
             "--fqbn".into(),
@@ -382,6 +382,14 @@ mod tests {
     #[test]
     fn board_selection_saves_to_storage() {
         let host = MockHost::install().with_capabilities(&["storage", "process:arduino-cli"]);
+        host.on_process("arduino-cli", |args, _| {
+            assert_eq!(args, &["board", "listall", "--format", "json"]);
+            Ok(openidea_plugin::ProcessOutput {
+                status: Some(0),
+                stdout: r#"{"boards":[{"name":"Arduino Uno","fqbn":"arduino:avr:uno"}]}"#.into(),
+                stderr: String::new(),
+            })
+        });
         host.answer_next_prompt(Some(&["arduino:avr:uno"]));
         let mut plugin = ArduinoPlugin;
         let inv = host.invocation();
@@ -406,7 +414,7 @@ mod tests {
 
         for (payload, expected_pick) in [
             (
-                r#"{"detected_ports":[{"port":{"address":" COM 14 ","protocol":"serial","boards":[{"name":"Arduino Uno"}]}}]}"#,
+                r#"{"detected_ports":[{"port":{"address":" COM 14 ","protocol":"serial"},"matching_boards":[{"name":"Arduino Uno"}]}]}"#,
                 " COM 14 ",
             ),
             (
@@ -466,7 +474,8 @@ mod tests {
         assert_eq!(
             terms[1].args,
             vec![
-                "upload",
+                "compile",
+                "--upload",
                 "-p",
                 "COM14",
                 "--fqbn",
